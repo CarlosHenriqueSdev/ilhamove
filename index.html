@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>IlhaMove - Ponta de Pedras</title>
+<meta name="claude:search" content="App de mobilidade local para Ponta de Pedras (PA), parecido com Uber e 99. Passageiro pede moto, carro, entrega ou barco; piloto aceita e conclui corridas; administrador aprova pilotos. Visual escuro com verde.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#020617">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{font-family:Inter,system-ui,sans-serif;background:#020617;color:#f1f5f9;min-height:100vh}
+.card{background:#0f172a;border:1px solid #1e293b;border-radius:1.25rem;padding:1.1rem}
+.inp{width:100%;background:#020617;border:1px solid #334155;border-radius:.9rem;padding:.65rem .9rem;font-size:.85rem;outline:none}
+.inp:focus{border-color:#10b981}
+.btn{background:linear-gradient(135deg,#10b981,#059669);color:#022c22;font-weight:800;border-radius:.9rem;padding:.75rem 1rem;font-size:.85rem;width:100%}
+.btn:active{transform:scale(.98)}
+.sec{background:#1e293b;color:#e2e8f0;font-weight:600;border-radius:.8rem;padding:.5rem .8rem;font-size:.75rem}
+.opt{border:1px solid #334155;border-radius:.9rem;padding:.6rem;font-size:.75rem;font-weight:600;background:#020617;color:#cbd5e1}
+.opt.on{border:2px solid #10b981;background:#10b98126;color:#6ee7b7}
+.lbl{display:block;font-size:.7rem;color:#94a3b8;margin:.5rem 0 .2rem}
+</style>
+</head>
+<body>
+<div id="app" class="max-w-5xl mx-auto p-4"></div>
+<div id="toasts" class="fixed bottom-4 left-4 right-4 sm:left-auto sm:w-80 z-50 space-y-2 pointer-events-none"></div>
+<script>
+const K='ilhamove_v2';
+const L=[
+{id:'porto',n:'Porto / Trapiche Municipal',x:.18,y:.52},{id:'centro',n:'Centro / Praça Matriz',x:.36,y:.48},
+{id:'hospital',n:'Hospital / Posto de Saúde',x:.52,y:.35},{id:'praia',n:'Praia da Mangabeira',x:.82,y:.25},
+{id:'terminal',n:'Terminal / Saída dos Ramais',x:.62,y:.68},{id:'escola',n:'Escola / Ginásio',x:.44,y:.64},
+{id:'bairro',n:'Bairro Novo',x:.72,y:.5}];
+const BOATS=['Lancha Expressa Belém → Ilha (11:30)','Barco Linha Regular (15:00)','Saída para Belém (06:00)','Outro horário combinado'];
+const WEEK_FEE=35,COMM=.1;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const R=v=>'R$ '+v.toFixed(2).replace('.',',');
+const dig=s=>String(s).replace(/\D/g,'');
+const lc=id=>L.find(l=>l.id===id)||L[0];
+function demoDrv(i,n,t,v,p,x,y){return{id:'d'+i,name:n,phone:'demo'+i,hash:'',role:'driver',demo:1,loyalty:0,
+ drv:{type:t,vehicle:v,plate:p,status:'approved',online:true,plan:'comm',planUntil:0,rs:0,rn:0,x,y}}}
+function seed(){return{users:[demoDrv(1,'Carlos Boto Silva','moto','Honda Bros 160 Preta','QWE-1A23',.25,.5),
+ demoDrv(2,'Raimundo Nonato','moto','Yamaha Crosser Azul','OTZ-9C44',.48,.42),
+ demoDrv(3,'Seu Joaquim','carro','Fiat Uno Prata','JKL-7D89',.65,.55)],rides:[],fees:[],session:null}}
+const SUPA_URL='https://mrerwlmkuwhzcvptzucc.supabase.co',SUPA_KEY='sb_publishable_JTRBNvhnE60nc1pFfMt9dg_AbqjMJvZ';
+const sb=supabase.createClient(SUPA_URL,SUPA_KEY);
+let db={users:[],rides:[],fees:[]},uid=null,snap={},busy=Promise.resolve(),tk=0,rtch=null,rt;
+async function load(){
+ const [p,r,f]=await Promise.all([sb.from('profiles').select('*'),sb.from('rides').select('*').order('created_at',{ascending:false}),sb.from('fees').select('*')]);
+ const e=p.error||r.error||f.error;if(e)return toast('Erro ao carregar: '+e.message,'w');
+ db.users=p.data;db.rides=r.data.map(x=>({...x.data,id:x.id,pid:x.pid,did:x.did,status:x.status}));db.fees=f.data.map(x=>({did:x.did,v:+x.v,at:x.at,_s:1}));
+ snap={};db.users.forEach(u=>snap['u'+u.id]=JSON.stringify(u));db.rides.forEach(x=>snap['r'+x.id]=JSON.stringify(x))}
+function save(){busy=busy.then(async()=>{const adm=me()&&me().role==='admin';
+ for(const u of db.users){if(u.id!==uid&&!adm)continue;const s=JSON.stringify(u);if(snap['u'+u.id]===s)continue;
+  const {error}=await sb.from('profiles').update({name:u.name,drv:u.drv,loyalty:u.loyalty,role:u.role}).eq('id',u.id);
+  if(error)toast(error.message,'w');else snap['u'+u.id]=s}
+ for(const r of db.rides){if(r.pid!==uid&&r.did!==uid&&!adm)continue;const s=JSON.stringify(r),k='r'+r.id;if(snap[k]===s)continue;
+  const row={pid:r.pid,did:r.did||null,status:r.status,data:r};
+  const {error}=snap[k]?await sb.from('rides').update(row).eq('id',r.id):await sb.from('rides').insert({id:r.id,...row});
+  if(error)toast(error.message,'w');else snap[k]=s}
+ for(const f of db.fees){if(f._s)continue;const {error}=await sb.from('fees').insert({did:f.did,v:f.v,at:f.at});if(error)toast(error.message,'w');else f._s=1}
+ }).catch(e=>toast(String(e.message||e),'w'))}
+async function refresh(){await busy;await load();const a=document.activeElement;if(a&&/INPUT|SELECT|TEXTAREA/.test(a.tagName))return draw();render()}
+const kick=()=>{clearTimeout(rt);rt=setTimeout(refresh,400)};
+function subscribe(){if(!rtch)rtch=sb.channel('ilha').on('postgres_changes',{event:'*',schema:'public'},kick).subscribe()}
+let mode='login',regRole='passenger',tab='main',confirmReset=false;
+let F={svc:'ride',veh:'moto',o:'porto',d:'praia',pay:'Pix',ref:'',item:'',boat:BOATS[0]};
+const me=()=>db.users.find(u=>u.id===uid);
+function toast(m,t){const e=document.createElement('div');
+ e.className='pointer-events-auto rounded-xl px-4 py-3 text-xs font-semibold border shadow-xl '+(t==='w'?'bg-amber-950 border-amber-500 text-amber-200':'bg-emerald-950 border-emerald-500 text-emerald-200');
+ e.textContent=m;$('#toasts').appendChild(e);setTimeout(()=>e.remove(),3500)}
+async function hash(p,ph){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ph+':'+p));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+
+/* ---------- AUTH ---------- */
+function authView(){
+ const adminExists=db.users.some(u=>u.role==='admin');
+ const r=regRole,reg=mode==='reg';
+ return `<div class="max-w-md mx-auto mt-6 card space-y-3">
+ <div class="text-center"><div class="w-14 h-14 mx-auto rounded-2xl btn flex items-center justify-center text-xl" style="width:3.5rem">IM</div>
+ <h1 class="text-2xl font-extrabold mt-2">IlhaMove</h1><p class="text-xs text-slate-400">Mobilidade local de Ponta de Pedras • PA</p></div>
+ <div class="grid grid-cols-2 gap-2"><button class="opt ${!reg?'on':''}" onclick="mode='login';render()">Entrar</button>
+ <button class="opt ${reg?'on':''}" onclick="mode='reg';render()">Criar conta</button></div>
+ ${reg?`<div class="grid grid-cols-2 gap-2">
+ <button class="opt ${r==='passenger'?'on':''}" onclick="regRole='passenger';render()">🙋 Passageiro</button>
+ <button class="opt ${r==='driver'?'on':''}" onclick="regRole='driver';render()">🏍️ Piloto</button>
+ </div>
+ <label class="lbl">Nome completo</label><input id="a-name" class="inp" autocomplete="name">`:''}
+ <label class="lbl">Celular com DDD</label><input id="a-phone" type="tel" class="inp" placeholder="(91) 99999-9999" autocomplete="tel">
+ <label class="lbl">Senha (mínimo 6 caracteres)</label><input id="a-pass" type="password" class="inp" autocomplete="${reg?'new-password':'current-password'}">
+ ${reg&&r==='driver'?`<div class="grid grid-cols-2 gap-2"><div><label class="lbl">Veículo</label><select id="a-type" class="inp"><option value="moto">Moto</option><option value="carro">Carro</option></select></div>
+ <div><label class="lbl">Placa</label><input id="a-plate" class="inp uppercase"></div></div>
+ <label class="lbl">Modelo e cor</label><input id="a-veh" class="inp" placeholder="Honda Bros 160 Vermelha">
+ <p class="text-[11px] text-amber-300">Seu cadastro fica pendente até o administrador conferir documento e placa.</p>`:''}
+ 
+ ${reg?`<label class="flex gap-2 text-[11px] text-slate-300"><input id="a-ok" type="checkbox" class="accent-emerald-500">Concordo com os Termos de Uso e a Política de Privacidade.</label>`:''}
+ <p id="a-err" class="text-xs text-rose-400 min-h-4"></p>
+ <button class="btn" onclick="doAuth()">${reg?'Criar conta':'Entrar'}</button>
+ <div class="border-t border-slate-800 pt-3 text-[11px] text-slate-400 space-y-2">
+ <p>Dados na nuvem: todos os aparelhos enxergam as mesmas corridas em tempo real.</p>
+ </div></div>`}
+async function doAuth(){
+ const err=m=>{$('#a-err').textContent=m};
+ const phone=dig($('#a-phone').value),pass=$('#a-pass').value;
+ if(phone.length<10)return err('Informe o celular com DDD.');
+ if(pass.length<6)return err('A senha precisa ter pelo menos 6 caracteres.');
+ const email=phone+'@ilhamove.app';
+ if(mode==='login'){const {error}=await sb.auth.signInWithPassword({email,password:pass});if(error)return err('Celular ou senha incorretos.');return start()}
+ const name=$('#a-name').value.trim();
+ if(name.length<3)return err('Informe seu nome completo.');
+ if(!$('#a-ok').checked)return err('Aceite os termos para continuar.');
+ let drv=null;
+ if(regRole==='driver'){const plate=$('#a-plate').value.trim().toUpperCase(),v=$('#a-veh').value.trim();
+  if(plate.length<6||v.length<3)return err('Informe placa e modelo do veículo.');
+  drv={type:$('#a-type').value,vehicle:v,plate,status:'pending',online:false,plan:'comm',planUntil:0,rs:0,rn:0,x:.3+Math.random()*.3,y:.4+Math.random()*.2}}
+ const {data,error}=await sb.auth.signUp({email,password:pass});
+ if(error)return err(/registered/i.test(error.message)?'Este celular já tem conta.':error.message);
+ if(!data.session)return err('No Supabase, desative "Confirm email" (Authentication > Providers > Email).');
+ const {error:e2}=await sb.from('profiles').insert({id:data.user.id,name,phone,role:regRole,loyalty:0,drv});
+ if(e2)return err(e2.message);
+ await start();toast('Conta criada!')}
+async function start(){const {data}=await sb.auth.getSession();uid=data.session?data.session.user.id:null;if(uid){await load();subscribe()}render()}
+function logout(){sb.auth.signOut();if(rtch){sb.removeChannel(rtch);rtch=null}uid=null;db.users=[];db.rides=[];db.fees=[];render()}
+
+/* ---------- PASSAGEIRO ---------- */
+function quote(){const o=lc(F.o),d=lc(F.d),u=me();
+ const km=Math.max(1.2,+Math.hypot((o.x-d.x)*8,(o.y-d.y)*8).toFixed(1));
+ const ex=F.svc==='delivery'?2:0,disc=(u.loyalty||0)>=10?5:0;
+ const moto=Math.round(5+km*1.4+ex),carro=Math.round(10+km*2.5+ex);
+ return{km,moto,carro,disc,total:Math.max(3,(F.veh==='moto'?moto:carro)-disc)}}
+const opts=(sel)=>L.map(l=>`<option value="${l.id}" ${l.id===sel?'selected':''}>${esc(l.n)}</option>`).join('');
+const STX={waiting:['Procurando piloto','bg-amber-500/20 text-amber-300'],accepted:['Piloto a caminho','bg-sky-500/20 text-sky-300'],
+ arrived:['Piloto chegou','bg-sky-500/20 text-sky-300'],in_progress:['Em viagem','bg-emerald-500/20 text-emerald-300'],
+ completed:['Concluída','bg-slate-700 text-slate-300'],cancelled:['Cancelada','bg-rose-500/20 text-rose-300']};
+const ACTIVE=['waiting','accepted','arrived','in_progress'];
+function stars(r){return r.rating?`<div class="text-amber-300 text-sm">${'★'.repeat(r.rating)}${'☆'.repeat(5-r.rating)}</div>`:
+ `<div class="text-xs text-slate-400">Avalie o piloto: ${[1,2,3,4,5].map(n=>`<button class="text-lg text-amber-300" onclick="rate('${r.id}',${n})">★</button>`).join('')}</div>`}
+function rideCard(r,full){const s=STX[r.status];const wa='https://wa.me/?text='+encodeURIComponent(`IlhaMove - viagem ${r.id}\n${r.on} → ${r.dn}\nPiloto: ${r.dName||'aguardando'} ${r.dVeh||''} ${r.dPlate||''}`);
+ return `<div class="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
+ <div class="flex justify-between items-center"><b>${esc(r.id)} • ${esc(r.createdAt)}</b><span class="px-2 py-0.5 rounded-full ${s[1]}">${s[0]}</span></div>
+ <div class="text-sm font-semibold">${esc(r.on)} → ${esc(r.dn)}</div>
+ ${r.svc==='delivery'?`<div class="text-amber-300">📦 ${esc(r.item)}</div>`:''}${r.svc==='boat'?`<div class="text-sky-300">🚢 ${esc(r.boat)}</div>`:''}
+ ${r.ref?`<div class="text-amber-300">📍 ${esc(r.ref)}</div>`:''}
+ ${r.dName?`<div class="text-emerald-400">${esc(r.dName)} • ${esc(r.dVeh)} • ${esc(r.dPlate)}</div>`:''}
+ ${r.pay==='Pix'&&r.did&&ACTIVE.includes(r.status)?pixLine(r):''}<div class="flex justify-between"><b class="text-emerald-400 text-sm">${R(r.price)} • ${esc(r.pay)}${r.disc?' • bônus -R$5':''}</b>
+ ${['waiting','accepted','arrived'].includes(r.status)?`<button class="text-rose-400 font-semibold" onclick="cancelRide('${r.id}')">Cancelar</button>`:''}</div>
+ ${full&&r.dName&&ACTIVE.includes(r.status)?`<div class="grid grid-cols-2 gap-2 pt-1"><a class="sec text-center" target="_blank" rel="noopener" href="${wa}">📲 Compartilhar viagem</a>
+ <a class="sec text-center !bg-rose-900 !text-rose-100" href="tel:190">🚨 SOS Polícia 190</a></div>`:''}
+ ${full&&r.dName&&ACTIVE.includes(r.status)?chatBox(r):''}${r.status==='completed'&&r.dName?stars(r):''}</div>`}
+function passengerView(){const u=me(),q=quote(),mine=db.rides.filter(r=>r.pid===u.id);
+ const act=mine.find(r=>ACTIVE.includes(r.status));const on=db.users.filter(x=>x.drv&&x.drv.status==='approved'&&x.drv.online).length;
+ return `<div class="grid lg:grid-cols-12 gap-4"><div class="lg:col-span-5 card space-y-1">
+ <div class="flex justify-between"><h2 class="font-extrabold text-lg">Pedir na ilha</h2>
+ <span class="text-xs font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-2.5 py-1">🎁 ${(u.loyalty||0)>=10?'Bônus R$ 5 pronto!':(u.loyalty||0)+'/10 corridas'}</span></div>
+ <div class="grid grid-cols-3 gap-2">${[['ride','🧭 Viagem'],['delivery','📦 Entrega'],['boat','🚢 Barco']].map(([k,t])=>`<button class="opt ${F.svc===k?'on':''}" onclick="F.svc='${k}';${k==='boat'?"F.o='porto';":''}render()">${t}</button>`).join('')}</div>
+ ${F.svc==='boat'?`<label class="lbl">Embarcação / horário</label><select class="inp" onchange="F.boat=this.value">${BOATS.map(b=>`<option ${b===F.boat?'selected':''}>${esc(b)}</option>`).join('')}</select>`:''}
+ ${F.svc==='delivery'?`<label class="lbl">O que será transportado?</label><input class="inp" maxlength="80" value="${esc(F.item)}" oninput="F.item=this.value" placeholder="Sacola de mercado, marmita...">`:''}
+ <label class="lbl">Partida</label><select class="inp" onchange="F.o=this.value;render()">${opts(F.o)}</select>
+ <div class="flex justify-between items-end"><label class="lbl">Destino</label><button class="text-[11px] text-emerald-300 font-semibold" onclick="[F.o,F.d]=[F.d,F.o];render()">⇅ Inverter</button></div>
+ <select class="inp" onchange="F.d=this.value;render()">${opts(F.d)}</select>
+ <label class="lbl">Ponto de referência (opcional)</label><input class="inp" maxlength="100" value="${esc(F.ref)}" oninput="F.ref=this.value" placeholder="Casa verde ao lado da mercearia">
+ <label class="lbl">Veículo</label><div class="grid grid-cols-2 gap-2">
+ <button class="opt text-left ${F.veh==='moto'?'on':''}" onclick="F.veh='moto';render()">🏍️ Moto Ilha<br><b>${R(q.moto)}</b></button>
+ <button class="opt text-left ${F.veh==='carro'?'on':''}" onclick="F.veh='carro';render()">🚗 Carro Local<br><b>${R(q.carro)}</b></button></div>
+ <label class="lbl">Pagamento</label><select class="inp" onchange="F.pay=this.value">${['Pix','Dinheiro','Cartão na maquininha'].map(p=>`<option ${p===F.pay?'selected':''}>${p}</option>`).join('')}</select>
+ <div class="flex justify-between items-center bg-slate-950 border border-slate-800 rounded-xl p-3 mt-2"><span class="text-xs text-slate-400">${q.km.toString().replace('.',',')} km${q.disc?' • bônus -R$ 5':''}</span><b class="text-xl text-emerald-400">${R(q.total)}</b></div>
+ <button class="btn mt-2" onclick="requestRide()">🚀 Chamar agora</button></div>
+ <div class="lg:col-span-7 space-y-4"><div class="card"><h3 class="font-bold mb-2">Corrida atual</h3>
+ ${act?rideCard(act,true):'<div class="text-sm text-slate-400 text-center border border-dashed border-slate-800 rounded-xl py-4">Nenhuma corrida ativa.</div>'}</div>
+ <div class="card"><div class="flex justify-between mb-2"><h3 class="font-bold text-sm">Radar local</h3><span class="text-xs text-emerald-400">${on} pilotos online</span></div>
+ <div class="h-56 rounded-xl overflow-hidden border border-slate-800 bg-slate-950"><canvas id="map" class="w-full h-full block"></canvas></div></div>
+ <div class="card space-y-2"><h3 class="font-bold">Meu histórico</h3>${mine.filter(r=>r!==act).slice(0,8).map(r=>rideCard(r)).join('')||'<p class="text-xs text-slate-500">Nada ainda.</p>'}</div></div></div>`}
+function requestRide(){const u=me(),q=quote();
+ if(F.o===F.d)return toast('Escolha um destino diferente da partida.','w');
+ if(db.rides.some(r=>r.pid===u.id&&ACTIVE.includes(r.status)))return toast('Você já tem uma corrida em andamento.','w');
+ if(F.svc==='delivery'&&!F.item.trim())return toast('Diga o que será transportado.','w');
+ if(!db.users.some(x=>x.drv&&x.drv.status==='approved'&&x.drv.online&&x.drv.type===F.veh))toast('Nenhum piloto desse tipo online agora. O chamado fica na fila.','w');
+ if(q.disc)u.loyalty-=10;
+ db.rides.unshift({id:'COR-'+Math.floor(1000+Math.random()*9000),pid:u.id,pName:u.name,svc:F.svc,o:F.o,d:F.d,on:lc(F.o).n,dn:lc(F.d).n,
+  ref:F.ref.trim(),item:F.item.trim(),boat:F.svc==='boat'?F.boat:'',veh:F.veh,pay:F.pay,km:q.km,price:q.total,disc:q.disc,status:'waiting',
+  did:null,dName:null,dVeh:null,dPlate:null,rating:0,createdAt:new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})});
+ save();render();toast('Chamado enviado aos pilotos!')}
+function cancelRide(id){const r=db.rides.find(x=>x.id===id);if(!r)return;r.status='cancelled';
+ if(r.disc){const u=db.users.find(x=>x.id===r.pid);if(u)u.loyalty+=10}save();render();toast('Corrida cancelada.','w')}
+function rate(id,n){const r=db.rides.find(x=>x.id===id);if(!r||r.rating)return;r.rating=n;
+ const d=db.users.find(x=>x.id===r.did);if(d){d.drv.rs+=n;d.drv.rn++}save();render();toast('Obrigado pela avaliação!')}
+
+function chatBox(r){return `<div class="pt-1"><div class="max-h-24 overflow-y-auto space-y-1">${(r.msgs||[]).map(m=>`<div class="${m.by===me().id?'text-right text-emerald-300':'text-slate-300'}">${esc(m.t)}</div>`).join('')}</div><div class="flex gap-1 mt-1"><input id="c-${r.id}" class="inp !py-1.5" maxlength="120" placeholder="Mensagem"><button class="sec" onclick="sendMsg('${r.id}')">Enviar</button></div></div>`}
+function sendMsg(id){const r=db.rides.find(x=>x.id===id),i=$('#c-'+id),t=i?i.value.trim():'';if(!r||!t)return;(r.msgs=r.msgs||[]).push({by:me().id,t});save();render()}
+function pixLine(r){const k=((db.users.find(x=>x.id===r.did)||{}).drv||{}).pix;return k?`<div class="flex justify-between items-center text-emerald-300">Pix: <b>${esc(k)}</b><button class="sec" data-k="${esc(k)}" onclick="copyTxt(this.dataset.k)">Copiar</button></div>`:'<div class="text-slate-400">Piloto ainda não cadastrou chave Pix.</div>'}
+function copyTxt(t){const e=document.createElement('textarea');e.value=t;document.body.appendChild(e);e.select();try{document.execCommand('copy');toast('Copiado!')}catch(x){toast('Não deu para copiar.','w')}e.remove()}
+/* ---------- PILOTO ---------- */
+const planOn=d=>d.plan==='week'&&d.planUntil>Date.now();
+function driverView(){const u=me(),d=u.drv;
+ if(d.status==='pending')return `<div class="card text-center space-y-2 max-w-md mx-auto"><div class="text-3xl">⏳</div><h2 class="font-bold">Cadastro em análise</h2>
+ <p class="text-sm text-slate-400">O administrador precisa conferir seu documento e placa (${esc(d.plate)}) antes de liberar as corridas.</p></div>`;
+ if(d.status==='blocked')return `<div class="card text-center max-w-md mx-auto"><h2 class="font-bold text-rose-400">Conta suspensa</h2><p class="text-sm text-slate-400">Fale com a administração do IlhaMove.</p></div>`;
+ const done=db.rides.filter(r=>r.did===u.id&&r.status==='completed'),net=done.reduce((a,r)=>a+r.price*(1-r.fee),0);
+ const fees=db.fees.filter(f=>f.did===u.id).reduce((a,f)=>a+f.v,0);
+ const job=db.rides.find(r=>r.did===u.id&&['accepted','arrived','in_progress'].includes(r.status));
+ const pend=db.rides.filter(r=>r.status==='waiting'&&r.veh===d.type);
+ const avg=d.rn?(d.rs/d.rn).toFixed(1).replace('.',','):'—';
+ const nextBtn={accepted:['arrived','📍 Cheguei ao passageiro'],arrived:['in_progress','▶ Iniciar corrida'],in_progress:['completed','✅ Finalizar e receber']};
+ return `<div class="grid lg:grid-cols-12 gap-4"><div class="lg:col-span-5 card space-y-3">
+ <div class="flex justify-between items-center"><div><h2 class="font-bold text-lg">${esc(u.name)}</h2><p class="text-xs text-slate-400">${esc(d.vehicle)} • ${esc(d.plate)} • ⭐ ${avg}</p></div>
+ <button class="px-3 py-2 rounded-xl text-xs font-bold ${d.online?'bg-emerald-500 text-slate-950':'bg-slate-700'}" onclick="toggleOnline()">${d.online?'● Online':'○ Offline'}</button></div>
+ <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2"><div class="flex justify-between text-xs"><b>Plano de repasse</b>
+ <span class="text-emerald-400">${planOn(d)?'Semanal até '+new Date(d.planUntil).toLocaleDateString('pt-BR'):'10% por corrida'}</span></div>
+ ${planOn(d)?'<p class="text-[11px] text-slate-400">Sem comissão enquanto a assinatura estiver ativa.</p>':`<button class="sec w-full" onclick="subscribe()">Assinar semanal ${R(WEEK_FEE)} (0% de comissão por 7 dias)</button>`}</div>
+ <div><label class="lbl">Minha chave Pix (aparece para o passageiro)</label><input class="inp" maxlength="80" value="${esc(d.pix||'')}" onchange="me().drv.pix=this.value.trim();save()"></div>
+ <div class="grid grid-cols-2 gap-2 text-center"><div class="bg-slate-950 border border-slate-800 rounded-xl p-3"><div class="text-xs text-slate-400">Ganho líquido</div><b class="text-emerald-400">${R(net-fees)}</b></div>
+ <div class="bg-slate-950 border border-slate-800 rounded-xl p-3"><div class="text-xs text-slate-400">Corridas feitas</div><b>${done.length}</b></div></div></div>
+ <div class="lg:col-span-7 space-y-4"><div class="card"><h3 class="font-bold mb-2">Em atendimento</h3>
+ ${job?`<div class="bg-slate-950 border border-emerald-500/40 rounded-xl p-3 space-y-2 text-sm"><div class="flex justify-between"><b class="text-xs text-emerald-400">${esc(job.id)} • ${esc(job.pName)}</b><b>${R(job.price)}</b></div>
+ <div class="font-semibold">${esc(job.on)} → ${esc(job.dn)}</div>${job.ref?`<div class="text-xs text-amber-300">📍 ${esc(job.ref)}</div>`:''}
+ ${job.svc==='delivery'?`<div class="text-xs text-amber-300">📦 ${esc(job.item)}</div>`:''}<div class="text-xs text-slate-400">Pagamento: ${esc(job.pay)}</div>${chatBox(job)}
+ <button class="btn" onclick="step('${job.id}','${nextBtn[job.status][0]}')">${nextBtn[job.status][1]}</button></div>`:'<div class="text-sm text-slate-400 text-center border border-dashed border-slate-800 rounded-xl py-4">Nenhuma corrida em andamento.</div>'}</div>
+ <div class="card space-y-2"><h3 class="font-bold">Chamados (${d.type==='moto'?'moto':'carro'}) • ${pend.length}</h3>
+ ${!d.online?'<p class="text-xs text-amber-300">Fique online para aceitar.</p>':''}
+ ${pend.map(r=>`<div class="bg-slate-950 border border-slate-800 rounded-xl p-3 flex justify-between gap-2 items-center"><div class="text-xs"><div class="font-semibold text-sm">${esc(r.on)} → ${esc(r.dn)}</div>
+ <div class="text-slate-400">${r.km} km • ${esc(r.pay)}${r.ref?' • 📍 '+esc(r.ref):''}</div></div>
+ <button class="sec !bg-emerald-500 !text-slate-950 shrink-0" onclick="accept('${r.id}')">Aceitar ${R(r.price)}</button></div>`).join('')||'<p class="text-xs text-slate-500">Nenhum chamado agora.</p>'}</div></div></div>`}
+function toggleOnline(){const d=me().drv;d.online=!d.online;save();render()}
+function subscribe(){const u=me();u.drv.plan='week';u.drv.planUntil=Date.now()+7*864e5;db.fees.push({did:u.id,v:WEEK_FEE,at:Date.now()});save();render();toast('Plano semanal ativado.')}
+async function accept(id){const {error}=await sb.rpc('accept_ride',{rid:id});if(error)toast(error.message,'w');await refresh()}
+function step(id,s){const r=db.rides.find(x=>x.id===id),u=me();if(!r)return;r.status=s;
+ if(s==='completed'){r.fee=planOn(u.drv)?0:COMM;const p=db.users.find(x=>x.id===r.pid);if(p)p.loyalty=(p.loyalty||0)+1;
+  u.drv.x=lc(r.d).x;u.drv.y=lc(r.d).y;toast('Corrida finalizada! '+R(r.price))}save();render()}
+
+/* ---------- ADMIN ---------- */
+function adminView(){const dr=db.users.filter(u=>u.drv),done=db.rides.filter(r=>r.status==='completed');
+ const gross=done.reduce((a,r)=>a+r.price,0),rev=done.reduce((a,r)=>a+r.price*r.fee,0)+db.fees.reduce((a,f)=>a+f.v,0);
+ const stat=(t,v,c)=>`<div class="card"><div class="text-xs text-slate-400">${t}</div><div class="text-xl font-extrabold ${c||''}">${v}</div></div>`;
+ return `<div class="space-y-4"><div class="grid grid-cols-2 lg:grid-cols-4 gap-3">${stat('Corridas',db.rides.length)}${stat('Volume',R(gross),'text-emerald-400')}${stat('Receita do app',R(rev),'text-sky-400')}${stat('Pendentes',dr.filter(u=>u.drv.status==='pending').length,'text-amber-300')}</div>
+ <div class="grid lg:grid-cols-2 gap-4"><div class="card space-y-2"><h3 class="font-bold">Pilotos</h3>${dr.map(u=>`<div class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs flex justify-between items-center gap-2">
+ <div><b class="text-sm">${esc(u.name)}</b>${u.demo?' (demo)':''}<div class="text-slate-400">${esc(u.drv.vehicle)} • ${esc(u.drv.plate)} • ${u.phone.startsWith('demo')?'':esc(u.phone)}</div><div class="text-emerald-400">${u.drv.status==='approved'?'Aprovado':u.drv.status==='pending'?'Pendente':'Suspenso'}</div></div>
+ <div class="flex gap-1">${u.drv.status!=='approved'?`<button class="sec !bg-emerald-600" onclick="setDrv('${u.id}','approved')">Aprovar</button>`:''}${u.drv.status!=='blocked'?`<button class="sec !bg-rose-900" onclick="setDrv('${u.id}','blocked')">Suspender</button>`:''}</div></div>`).join('')}</div>
+ <div class="card space-y-2"><div class="flex justify-between"><h3 class="font-bold">Corridas</h3>
+ <button class="text-xs text-rose-400" onclick="resetAll()">${confirmReset?'Clique de novo para APAGAR TUDO':'Resetar dados'}</button></div>
+ <div class="max-h-96 overflow-y-auto space-y-2">${db.rides.map(r=>`<div class="bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs flex justify-between"><div><b>${esc(r.id)}</b> • ${esc(r.on)} → ${esc(r.dn)}<div class="text-slate-400">${esc(r.pName)} • ${esc(r.dName||'—')} • ${STX[r.status][0]}</div></div><b class="text-emerald-400">${R(r.price)}</b></div>`).join('')||'<p class="text-xs text-slate-500">Sem corridas.</p>'}</div></div></div></div>`}
+function setDrv(id,s){db.users.find(u=>u.id===id).drv.status=s;if(s!=='approved')db.users.find(u=>u.id===id).drv.online=false;save();render()}
+function resetAll(){toast('Para apagar dados, use o painel do Supabase.','w')}
+
+/* ---------- SHELL / MAPA ---------- */
+function render(){const u=me();
+ if(!u){$('#app').innerHTML=authView();return}
+ const body=u.role==='admin'?adminView():u.role==='driver'?driverView():passengerView();
+ $('#app').innerHTML=`<header class="flex justify-between items-center mb-4"><div class="flex items-center gap-2"><div class="btn !w-9 h-9 flex items-center justify-center !p-0">IM</div>
+ <div><b>IlhaMove</b><div class="text-[11px] text-slate-400">${esc(u.name)} • ${u.role==='admin'?'Administrador':u.role==='driver'?'Piloto':'Passageiro'}</div></div></div>
+ <button class="sec" onclick="logout()">Sair</button></header>${body}`;
+ requestAnimationFrame(draw)}
+function draw(){const c=$('#map');if(!c)return;const p=c.parentElement.getBoundingClientRect();c.width=p.width;c.height=p.height;
+ const x=c.getContext('2d'),w=c.width,h=c.height;x.fillStyle='#071928';x.fillRect(0,0,w,h);x.fillStyle='#0f2922';x.beginPath();x.roundRect(w*.12,h*.14,w*.8,h*.72,36);x.fill();
+ x.strokeStyle='#1e293b';x.lineWidth=3;x.beginPath();x.moveTo(w*.18,h*.52);x.lineTo(w*.36,h*.48);x.lineTo(w*.52,h*.35);x.lineTo(w*.82,h*.25);x.moveTo(w*.36,h*.48);x.lineTo(w*.62,h*.68);x.stroke();
+ L.forEach(l=>{x.fillStyle='#38bdf8';x.beginPath();x.arc(l.x*w,l.y*h,4,0,7);x.fill();x.fillStyle='#cbd5e1';x.font='600 10px Inter,sans-serif';x.fillText(l.n.split('/')[0].trim(),l.x*w+7,l.y*h+3)});
+ const u=me(),mine=db.rides.find(r=>r.pid===u.id&&['accepted','arrived','in_progress'].includes(r.status));
+ db.users.filter(d=>d.drv&&d.drv.status==='approved'&&d.drv.online).forEach(d=>{const hot=mine&&mine.did===d.id;
+  x.fillStyle=hot?'#fbbf24':'#10b981';x.beginPath();x.arc(d.drv.x*w,d.drv.y*h,hot?8:6,0,7);x.fill()})}
+/* piloto se move no mapa durante a corrida (simulação) */
+setInterval(()=>{let ch=0;db.rides.filter(r=>['accepted','in_progress'].includes(r.status)).forEach(r=>{
+ const d=db.users.find(u=>u.id===r.did);if(!d||d.id!==uid)return;const t=lc(r.status==='accepted'?r.o:r.d);
+ const dx=t.x-d.drv.x,dy=t.y-d.drv.y,m=Math.hypot(dx,dy);if(m>.015){d.drv.x+=dx/m*.012;d.drv.y+=dy/m*.012;ch=1}});
+ if(ch){if(++tk%5===0)save();draw()}},1000);
+addEventListener('resize',draw);
+start();
+</script>
+</body>
+</html>
